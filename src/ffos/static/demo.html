@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Film Festival OS · Programme</title>
+<style>
+  :root {
+    --bg: #0f0f12; --panel: #17171c; --line: #26262e; --text: #ececf1; --muted: #8b8b98;
+    --accent: #e8b04b;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display: flex; align-items: center; gap: 16px; padding: 18px 24px;
+           border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  h1 { font-size: 18px; margin: 0; letter-spacing: .02em; }
+  h1 span { color: var(--accent); }
+  .spacer { flex: 1; }
+  button { background: var(--panel); color: var(--text); border: 1px solid var(--line);
+           padding: 8px 14px; border-radius: 8px; cursor: pointer; font: inherit; }
+  button.primary { background: var(--accent); color: #1a1406; border-color: var(--accent);
+                   font-weight: 600; }
+  button:disabled { opacity: .5; cursor: wait; }
+  a { color: var(--muted); }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+           gap: 12px; padding: 16px 24px; }
+  .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+          padding: 12px 14px; }
+  .stat b { display: block; font-size: 22px; font-variant-numeric: tabular-nums; }
+  .stat small { color: var(--muted); }
+  .bar { display: flex; gap: 8px; padding: 0 24px 12px; align-items: center; flex-wrap: wrap; }
+  .tab { padding: 6px 12px; border-radius: 999px; }
+  .tab.on { background: var(--text); color: var(--bg); border-color: var(--text); }
+  .legend { display: flex; gap: 14px; padding: 0 24px 12px; flex-wrap: wrap; color: var(--muted);
+            font-size: 12px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px;
+              margin-right: 6px; vertical-align: -1px; }
+  .grid { margin: 0 24px 24px; border: 1px solid var(--line); border-radius: 10px;
+          overflow: hidden; background: var(--panel); }
+  .row { display: grid; grid-template-columns: 210px 1fr; border-top: 1px solid var(--line);
+         min-height: 46px; }
+  .row:first-child { border-top: 0; }
+  .label { padding: 8px 12px; border-right: 1px solid var(--line); }
+  .label small { color: var(--muted); display: block; font-size: 11px; }
+  .track { position: relative; }
+  .hours { position: relative; height: 26px; }
+  .hours span { position: absolute; top: 5px; font-size: 11px; color: var(--muted);
+                transform: translateX(-50%); }
+  .tick { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--line); }
+  .prime { position: absolute; top: 0; bottom: 0; background: rgba(232,176,75,.05); }
+  .s { position: absolute; top: 5px; bottom: 5px; border-radius: 6px; padding: 3px 6px;
+       overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11px;
+       color: #fff; cursor: default; border: 1px solid rgba(255,255,255,.15); }
+  .s .fill { position: absolute; left: 0; bottom: 0; height: 3px; background: #fff;
+             opacity: .85; }
+  .empty { padding: 40px; text-align: center; color: var(--muted); }
+  #tip { position: fixed; pointer-events: none; background: #000; border: 1px solid var(--line);
+         padding: 8px 10px; border-radius: 8px; font-size: 12px; display: none; z-index: 9;
+         max-width: 280px; }
+  #log { padding: 0 24px 8px; color: var(--muted); font-size: 12px; min-height: 18px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Film Festival <span>OS</span></h1>
+  <span style="color:var(--muted)">Programme board</span>
+  <div class="spacer"></div>
+  <button id="run" class="primary">Run scheduler</button>
+  <button id="sim">Simulate ticket sales</button>
+  <button id="clear">Clear programme</button>
+  <a href="/docs" target="_blank">API docs ↗</a>
+</header>
+<div class="stats" id="stats"></div>
+<div id="log"></div>
+<div class="bar" id="days"></div>
+<div class="legend" id="legend"></div>
+<div class="grid" id="grid"></div>
+<div id="tip"></div>
+
+<script>
+const DAY_START = 10, DAY_HOURS = 15;   // board shows 10:00 → 01:00
+const PALETTE = ["#c2410c", "#2563eb", "#059669", "#9333ea", "#db2777", "#0891b2", "#65a30d",
+                 "#b45309"];
+const $ = (id) => document.getElementById(id);
+const api = (path, opts) => fetch(path, opts).then(async r => {
+  if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
+  return r.status === 204 ? null : r.json();
+});
+const post = (path, body) => api(path, { method: "POST", headers: {"Content-Type": "application/json"},
+                                         body: JSON.stringify(body || {}) });
+const fmt = (n) => n.toLocaleString();
+const hhmm = (d) => d.toTimeString().slice(0, 5);
+
+let data = null, day = null;
+
+async function load() {
+  const [venues, screens, avail, films, sections, screenings, occ, overview] = await Promise.all([
+    api("/venues/venues?limit=1000"), api("/venues/screens?limit=1000"),
+    api("/venues/availability?limit=1000"), api("/catalogue/films?limit=1000"),
+    api("/catalogue/sections?limit=1000"), api("/programming/screenings?limit=1000"),
+    api("/analytics/occupancy"), api("/analytics/overview"),
+  ]);
+  const byId = (xs) => Object.fromEntries(xs.map(x => [x.id, x]));
+  const days = [...new Set(avail.map(a => a.starts_at.slice(0, 10)))].sort();
+  data = { venues: byId(venues), screens, films: byId(films), sections,
+           sectionColor: Object.fromEntries(sections.map((s, i) => [s.id, PALETTE[i % PALETTE.length]])),
+           screenings, sold: Object.fromEntries(occ.map(o => [o.screening_id, o.sold])), days, overview };
+  if (!day || !days.includes(day)) day = days[0];
+  render();
+}
+
+function render() {
+  const o = data.overview;
+  const selected = o.films_by_status.selected;
+  const scheduledFilms = new Set(data.screenings.map(s => s.film_id)).size;
+  $("stats").innerHTML = [
+    [fmt(selected), "films selected"],
+    [fmt(scheduledFilms), "films programmed"],
+    [fmt(o.screenings), "screenings"],
+    [fmt(o.seats_offered), "seats offered"],
+    [fmt(o.tickets_sold), "tickets sold"],
+    [(o.occupancy * 100).toFixed(1) + "%", "occupancy"],
+    [(o.budget.planned.balance_cents / 100).toLocaleString(undefined, {style: "currency", currency: "EUR", maximumFractionDigits: 0}), "planned balance"],
+  ].map(([v, l]) => `<div class="stat"><b>${v}</b><small>${l}</small></div>`).join("");
+
+  $("days").innerHTML = data.days.map((d, i) => {
+    const n = data.screenings.filter(s => s.starts_at.startsWith(d)).length;
+    const label = new Date(d + "T12:00:00").toLocaleDateString(undefined, {weekday: "short", day: "numeric", month: "short"});
+    return `<button class="tab ${d === day ? "on" : ""}" data-day="${d}">Day ${i + 1} · ${label} <small>(${n})</small></button>`;
+  }).join("");
+  document.querySelectorAll(".tab").forEach(b => b.onclick = () => { day = b.dataset.day; render(); });
+
+  $("legend").innerHTML = data.sections.map(s =>
+    `<span><i style="background:${data.sectionColor[s.id]}"></i>${s.name}</span>`).join("") +
+    `<span><i style="background:rgba(232,176,75,.4)"></i>prime time</span>` +
+    `<span><i style="background:#fff;height:3px;vertical-align:2px"></i>tickets sold</span>`;
+
+  const start = new Date(day + `T${String(DAY_START).padStart(2, "0")}:00:00`);
+  const span = DAY_HOURS * 60;
+  const pct = (d) => ((d - start) / 60000 / span * 100);
+
+  let hours = "", ticks = "";
+  for (let h = 0; h <= DAY_HOURS; h++) {
+    const left = h / DAY_HOURS * 100;
+    hours += `<span style="left:${left}%">${String((DAY_START + h) % 24).padStart(2, "0")}:00</span>`;
+    ticks += `<div class="tick" style="left:${left}%"></div>`;
+  }
+  const prime = `<div class="prime" style="left:${(18 - DAY_START) / DAY_HOURS * 100}%;width:${5 / DAY_HOURS * 100}%"></div>`;
+
+  const todays = data.screenings.filter(s => {
+    const t = new Date(s.starts_at); return t >= start && t < new Date(+start + span * 60000);
+  });
+  let rows = `<div class="row"><div class="label"><small>Screen</small></div><div class="track hours">${hours}</div></div>`;
+  for (const sc of data.screens) {
+    const v = data.venues[sc.venue_id];
+    const blocks = todays.filter(s => s.screen_id === sc.id).map(s => {
+      const f = data.films[s.film_id];
+      const a = new Date(s.starts_at), b = new Date(s.ends_at);
+      const sold = data.sold[s.id] || 0;
+      return `<div class="s" data-id="${s.id}" style="left:${pct(a)}%;width:${pct(b) - pct(a)}%;background:${data.sectionColor[f.section_id] || "#555"}">
+        ${f.title}<div class="fill" style="width:${Math.min(100, sold / sc.capacity * 100)}%"></div></div>`;
+    }).join("");
+    rows += `<div class="row"><div class="label">${sc.name}<small>${v.name} · ${fmt(sc.capacity)} seats</small></div>
+             <div class="track">${prime}${ticks}${blocks}</div></div>`;
+  }
+  $("grid").innerHTML = data.screens.length ? rows :
+    `<div class="empty">No venues yet. Seed the database with <code>python scripts/seed.py --reset</code>.</div>`;
+
+  const byId = Object.fromEntries(data.screenings.map(s => [s.id, s]));
+  document.querySelectorAll(".s").forEach(el => {
+    el.onmousemove = (e) => {
+      const s = byId[el.dataset.id], f = data.films[s.film_id];
+      const sc = data.screens.find(x => x.id === s.screen_id), sold = data.sold[s.id] || 0;
+      const sec = data.sections.find(x => x.id === f.section_id);
+      $("tip").innerHTML = `<b>${f.title}</b><br>${f.director} · ${f.country} · ${f.runtime_min} min<br>
+        ${sec ? sec.name : ""} · ${f.premiere_status} premiere<br>
+        ${hhmm(new Date(s.starts_at))}–${hhmm(new Date(s.ends_at))} · ${sc.name}<br>
+        Expected demand ${fmt(f.expected_demand || 0)} · capacity ${fmt(sc.capacity)}<br>
+        Sold ${fmt(sold)} (${(sold / sc.capacity * 100).toFixed(0)}%)`;
+      Object.assign($("tip").style, { display: "block", left: Math.min(e.clientX + 14, innerWidth - 300) + "px", top: e.clientY + 14 + "px" });
+    };
+    el.onmouseleave = () => $("tip").style.display = "none";
+  });
+}
+
+async function act(btn, fn) {
+  document.querySelectorAll("header button").forEach(b => b.disabled = true);
+  try { $("log").textContent = await fn(); await load(); }
+  catch (e) { $("log").textContent = "Error: " + e.message; }
+  finally { document.querySelectorAll("header button").forEach(b => b.disabled = false); }
+}
+
+$("run").onclick = () => act($("run"), async () => {
+  $("log").textContent = "Scheduling…";
+  const r = await post("/programming/schedule", { commit: true });
+  const m = r.metrics, missing = Object.values(r.unscheduled).reduce((a, b) => a + b, 0);
+  return `Scheduler "${r.solver}" placed ${m.screenings_scheduled}/${m.screenings_requested} screenings ` +
+         `in ${fmt(r.runtime_ms)} ms · demand covered ${(m.demand_coverage * 100).toFixed(1)}% · ` +
+         `expected occupancy ${(m.expected_occupancy * 100).toFixed(1)}% · ` +
+         `${r.violations.length} rule violations · ${missing} screenings could not be placed`;
+});
+$("sim").onclick = () => act($("sim"), async () => {
+  const r = await post("/ticketing/simulate", { seed: Math.floor(Math.random() * 1e6) });
+  return `Simulated box office: ${fmt(r.tickets_sold)} tickets across ${r.screenings} screenings ` +
+         `(${(r.occupancy * 100).toFixed(1)}% occupancy), revenue €${fmt(r.revenue_cents / 100)}`;
+});
+$("clear").onclick = () => act($("clear"), async () => {
+  const all = await api("/programming/screenings?limit=1000");
+  await Promise.all(all.map(s => api(`/programming/screenings/${s.id}`, { method: "DELETE" })));
+  return `Removed ${all.length} screenings.`;
+});
+
+load().catch(e => $("log").textContent = "Error: " + e.message);
+</script>
+</body>
+</html>

@@ -1,6 +1,9 @@
 """Application factory. Run with:  uvicorn --factory ffos.main:create_app --reload"""
 
+from pathlib import Path
+
 from fastapi import FastAPI
+from fastapi.responses import FileResponse
 from sqlalchemy.orm import sessionmaker
 
 import ffos.models  # noqa: F401  (registers all tables)
@@ -15,6 +18,8 @@ from ffos.modules.programming.router import router as programming
 from ffos.modules.selection.router import router as selection
 from ffos.modules.ticketing.router import router as ticketing
 from ffos.modules.venues.router import router as venues
+
+STATIC = Path(__file__).parent / "static"
 
 ROUTERS = [catalogue, selection, venues, programming, ticketing, accreditation, finance,
            analytics]
@@ -38,6 +43,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     for router in ROUTERS:
         app.include_router(router)
+
+    @app.get("/", include_in_schema=False)
+    def programme_board():
+        """Visual demo: the programme as a timeline per screen and day."""
+        return FileResponse(STATIC / "demo.html")
 
     @app.get("/health", tags=["meta"])
     def health():
